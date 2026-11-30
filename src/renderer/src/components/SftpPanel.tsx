@@ -56,7 +56,15 @@ export function SftpPanel({
   const [path, setPath] = useState('')
   const [entries, setEntries] = useState<SftpEntry[]>([])
   const [busy, setBusy] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  /**
+   * Where a shift-click measures its range from.
+   *
+   * The row that was last clicked without shift: file managers anchor the range at the
+   * row the selection started on, and without this a shift-click after a ctrl-click has
+   * nothing sensible to extend from.
+   */
+  const [anchor, setAnchor] = useState<string | null>(null)
   /** True while a file is held over the panel, so the drop target is obvious. */
   const [dropping, setDropping] = useState(false)
   /**
@@ -86,17 +94,19 @@ export function SftpPanel({
    */
   const [properties, setProperties] = useState<SftpEntry | null>(null)
   /**
-   * The row the toolbar's download button acts on.
+   * The rows the toolbar's download button acts on.
    *
    * A hook, so it has to stay above the "no session" early return below: the panel
    * first renders without a session and then with one, and calling a hook only on the
    * second render is what React means by "rendered more hooks than during the
    * previous render".
    */
-  const selectedEntry = useMemo(
-    () => entries.find((candidate) => candidate.path === selected) ?? null,
+  const selectedEntries = useMemo(
+    () => entries.filter((candidate) => selected.includes(candidate.path)),
     [entries, selected]
   )
+
+  const isSelected = (entry: SftpEntry): boolean => selected.includes(entry.path)
 
   const load = useCallback(
     async (target: string) => {
@@ -110,7 +120,8 @@ export function SftpPanel({
         }
         setPath(result.path)
         setEntries(result.entries)
-        setSelected(null)
+        setSelected([])
+        setAnchor(null)
         // A jump leaves both the menu and the details of the old folder behind.
         setMenu(null)
         setProperties(null)
@@ -227,6 +238,35 @@ export function SftpPanel({
     onToast(`Saved ${entry.name} to ${result.path}`)
   }
 
+  /**
+   * Download whatever is selected — one folder, or a pile of rows.
+   *
+   * A single file keeps the Save-As dialog it has always had. Anything else (a folder,
+   * or more than one row) asks for a *destination folder* instead: "save as" has no
+   * meaning for a tree, and naming five files one after another is not a flow.
+   */
+  const downloadSelection = async (): Promise<void> => {
+    if (selectedEntries.length === 0) return
+    if (selectedEntries.length === 1 && selectedEntries[0].type !== 'directory') {
+      await download(selectedEntries[0])
+      return
+    }
+    const result = await window.termdeck.sftpDownloadPaths(
+      sessionId,
+      selectedEntries.map((entry) => entry.path)
+    )
+    if (!result.ok) {
+      if (!result.cancelled) onError(result.message ?? 'Download failed.')
+      return
+    }
+    onToast(
+      t('drawersections.saved_items', 'Saved {n} item(s) to {path}', {
+        n: selectedEntries.length,
+        path: result.path ?? ''
+      })
+    )
+  }
+
   const copyText = async (text: string): Promise<void> => {
     await window.termdeck.copyToClipboard(text)
     onToast(t('drawersections.copied_to_clipboard', 'Copied to clipboard'))
@@ -267,10 +307,28 @@ export function SftpPanel({
    * folder, copy the name / the path / the folder path — and the last two copied
    * straight into the terminal, which is what a remote session is usually for.
    */
+  /**
+   * What the download item on a row says.
+   *
+   * A row inside a multi-selection downloads the whole selection, and the label has to
+   * admit that — otherwise the menu and the toolbar would disagree about what the same
+   * word means.
+   */
+  const downloadLabel = (entry: SftpEntry): string => {
+    if (selectedEntries.length > 1 && isSelected(entry)) {
+      return t('drawersections.download_n', 'Download {n} items', { n: selectedEntries.length })
+    }
+    return entry.type === 'directory'
+      ? t('drawersections.download_folder', 'Download folder')
+      : t('drawersections.download', 'Download')
+  }
+
   const rowMenuItems = (entry: SftpEntry): MenuItem[] => [
-    entry.type === 'directory'
-      ? { id: 'open', label: t('drawersections.open', 'Open') }
-      : { id: 'download', label: t('drawersections.download', 'Download') },
+    // A folder can be opened *and* fetched; a file only ever gets fetched.
+    ...(entry.type === 'directory'
+      ? [{ id: 'open', label: t('drawersections.open', 'Open') }]
+      : []),
+    { id: 'download', label: downloadLabel(entry) },
     { id: 'upload', label: t('drawersections.upload_here', 'Upload to this folder') },
     { id: 'refresh', label: t('drawersections.refresh', 'Refresh'), separatorBefore: true },
     { id: 'copy-name', label: t('drawersections.copy_name', 'Copy name'), separatorBefore: true },
@@ -314,7 +372,16 @@ export function SftpPanel({
         if (entry && entry.type === 'directory') await load(entry.path)
         return
       case 'download':
-        if (entry && entry.type !== 'directory') await download(entry)
+        /*
+         * The context menu makes sure the row it points at is in the selection, so a
+         * multi-row selection or a folder is what "download" means here; a lone file
+         * keeps the Save-As flow it has always had.
+         */
+        if (selectedEntries.length > 1 || (entry && entry.type === 'directory')) {
+          await downloadSelection()
+          return
+        }
+        if (entry) await download(entry)
         return
       case 'upload':
         await upload()
@@ -441,15 +508,19 @@ export function SftpPanel({
         <button
           className="td-icon-btn"
           title={
-            selectedEntry
-              ? t('drawersections.download_selected', 'Download the selected file')
-              : t('drawersections.pick_a_file_first', 'Pick a file first')
+            selectedEntries.length === 0
+              ? t('drawersections.pick_a_file_first', 'Pick a row first')
+              : selectedEntries.length === 1
+                ? selectedEntries[0].type === 'directory'
+                  ? t('drawersections.download_selected_folder', 'Download the selected folder')
+                  : t('drawersections.download_selected', 'Download the selected file')
+                : t('drawersections.download_n_hint', 'Download the {n} selected items', {
+                    n: selectedEntries.length
+                  })
           }
           data-testid="sftp-download"
-          disabled={busy || !selectedEntry || selectedEntry.type === 'directory'}
-          onClick={() => {
-            if (selectedEntry && selectedEntry.type !== 'directory') void download(selectedEntry)
-          }}
+          disabled={busy || selectedEntries.length === 0}
+          onClick={() => void downloadSelection()}
         >
           ⭳
         </button>
@@ -490,19 +561,48 @@ export function SftpPanel({
         {entries.map((entry) => (
           <li
             key={entry.path}
-            className={`td-sftp-row${selected === entry.path ? ' is-selected' : ''}${
+            className={`td-sftp-row${isSelected(entry) ? ' is-selected' : ''}${
               entry.type === 'directory' ? ' is-dir' : ''
             }`}
             data-sftp-entry={entry.name}
             data-sftp-type={entry.type}
             onContextMenu={(event) => {
               event.preventDefault()
-              // Right-click acts on what it points at, like every file manager.
+              /*
+               * Right-click acts on what it points at — but on a row that is already part
+               * of a multi-selection it acts on the whole selection, the way every file
+               * manager does. Clearing the selection there would take away the one thing
+               * the user was about to ask for.
+               */
               event.stopPropagation()
-              setSelected(entry.path)
+              if (!isSelected(entry)) {
+                setSelected([entry.path])
+                setAnchor(entry.path)
+              }
               setMenu({ x: event.clientX, y: event.clientY, entry })
             }}
-            onClick={() => setSelected(entry.path)}
+            onClick={(event) => {
+              if (event.shiftKey && anchor) {
+                const from = entries.findIndex((candidate) => candidate.path === anchor)
+                const to = entries.findIndex((candidate) => candidate.path === entry.path)
+                if (from !== -1 && to !== -1) {
+                  const [lo, hi] = from <= to ? [from, to] : [to, from]
+                  setSelected(entries.slice(lo, hi + 1).map((candidate) => candidate.path))
+                  return
+                }
+              }
+              if (event.metaKey || event.ctrlKey) {
+                setSelected((current) =>
+                  current.includes(entry.path)
+                    ? current.filter((path) => path !== entry.path)
+                    : [...current, entry.path]
+                )
+                setAnchor(entry.path)
+                return
+              }
+              setSelected([entry.path])
+              setAnchor(entry.path)
+            }}
             onDoubleClick={() => {
               if (entry.type === 'directory') void load(entry.path)
               else void download(entry)

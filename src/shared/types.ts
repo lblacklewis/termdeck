@@ -1435,6 +1435,19 @@ export interface TermDeckApi extends S3Api {
     remotePath: string,
     localPath: string
   ): Promise<SftpTransferResult>
+  /**
+   * Several remote entries at once, into a local folder the user picks.
+   *
+   * Folders come down whole (recursively, keeping the tree), and each entry the user
+   * chose gets its own transfer row.
+   */
+  sftpDownloadPaths(sessionId: string, remotePaths: string[]): Promise<SftpTransferResult>
+  /** The same without the folder dialog: what a probe drives, and what a drop would use. */
+  startDownloadPaths(
+    sessionId: string,
+    remotePaths: string[],
+    localDir: string
+  ): Promise<SftpTransferResult>
 
   /**
    * The absolute path behind a dropped File.

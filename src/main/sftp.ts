@@ -1,5 +1,5 @@
-import { open, stat } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { mkdir, open, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { Client, type SFTPWrapper } from 'ssh2'
 
 import type { SftpEntry, SftpListResult, SftpTransferResult } from '@shared/types'
@@ -451,4 +451,228 @@ export async function uploadFile(
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) }
   }
+}
+
+/*
+ * Trees.
+ *
+ * A folder is not a file with a bigger size: it is a list of files, each of which is a
+ * transfer of its own. Both halves live here so the IPC layer can keep its shape — plan
+ * first (which is what makes a row's percentage honest before the first byte moves),
+ * then fetch, one file at a time, under one row per thing the user asked for.
+ */
+
+/** What a walk needs from the SFTP wrapper: the listing, and the type bits. */
+export interface SftpWalkLike {
+  stat(
+    path: string,
+    cb: (err: Error | null | undefined, stats?: { mode?: number; size?: number }) => void
+  ): void
+  readdir(
+    path: string,
+    cb: (
+      err: Error | null | undefined,
+      entries?: { filename: string; attrs: { mode?: number; size?: number } }[]
+    ) => void
+  ): void
+}
+
+/** One file a plan wants on the local disk. */
+export interface TreeFile {
+  remotePath: string
+  localPath: string
+  size: number
+}
+
+/** One top-level thing that was asked for, laid out and ready to fetch. */
+export interface TreeItem {
+  name: string
+  remotePath: string
+  localPath: string
+  /** Directories to create before any file lands, parents first. */
+  dirs: string[]
+  files: TreeFile[]
+  /** Links, sockets — anything that is neither a file nor a directory. */
+  skipped: number
+  bytes: number
+}
+
+/** The mode bits are the only reliable type information ssh2 hands back. */
+function typeOf(mode: number): 'directory' | 'file' | 'other' {
+  const kind = mode & 0o170000
+  return kind === 0o040000 ? 'directory' : kind === 0o100000 ? 'file' : 'other'
+}
+
+/**
+ * How deep a walk will follow.
+ *
+ * Links are skipped, so a cycle cannot be walked into; this is only here so that a
+ * server answering with an endless chain of fresh directory names cannot fill memory.
+ */
+const MAX_TREE_DEPTH = 64
+
+const statOnce = (walk: SftpWalkLike, path: string): Promise<{ mode?: number; size?: number }> =>
+  new Promise((resolve, reject) =>
+    walk.stat(path, (err, stats) =>
+      err ? reject(new Error(describeError(err))) : resolve(stats ?? {})
+    )
+  )
+
+const readDirOnce = (
+  walk: SftpWalkLike,
+  path: string
+): Promise<{ filename: string; attrs: { mode?: number; size?: number } }[]> =>
+  new Promise((resolve, reject) =>
+    walk.readdir(path, (err, entries) =>
+      err ? reject(new Error(describeError(err))) : resolve(entries ?? [])
+    )
+  )
+
+/**
+ * Write down what one remote path is worth downloading.
+ *
+ * Nothing touches the disk here. The listing carries the sizes, so one round trip per
+ * directory is enough — a tree of ten thousand files is a hundred round trips rather
+ * than ten thousand, which is the difference between "instant" and "why is it hanging".
+ */
+async function planInto(
+  walk: SftpWalkLike,
+  remotePath: string,
+  localPath: string,
+  item: TreeItem,
+  depth: number,
+  known?: { mode?: number; size?: number }
+): Promise<void> {
+  const stats = known ?? (await statOnce(walk, remotePath))
+  const type = typeOf(stats.mode ?? 0)
+
+  if (type === 'file') {
+    const size = stats.size ?? 0
+    item.files.push({ remotePath, localPath, size })
+    item.bytes += size
+    return
+  }
+  if (type !== 'directory') {
+    item.skipped += 1
+    return
+  }
+
+  item.dirs.push(localPath)
+  if (depth >= MAX_TREE_DEPTH) {
+    item.skipped += 1
+    return
+  }
+  const prefix = remotePath.replace(/\/+$/, '')
+  for (const entry of await readDirOnce(walk, remotePath)) {
+    if (entry.filename === '.' || entry.filename === '..') continue
+    await planInto(
+      walk,
+      `${prefix}/${entry.filename}`,
+      join(localPath, entry.filename),
+      item,
+      depth + 1,
+      entry.attrs
+    )
+  }
+}
+
+/** The local name a remote path takes: its own basename. */
+const localNameFor = (remotePath: string): string => basename(remotePath) || 'root'
+
+/**
+ * Lay every requested path out under one local directory.
+ *
+ * One item per requested path, so each gets its own transfer row and its own size: the
+ * user asked for three folders and a file, and the window should say exactly that.
+ */
+export async function planDownloadTree(
+  sessionId: string,
+  options: SshConnectOptions,
+  deps: SshBackendDeps,
+  remotePaths: string[],
+  localDir: string
+): Promise<{ ok: true; items: TreeItem[] } | { ok: false; message: string }> {
+  try {
+    const { sftp } = await session(sessionId, options, deps)
+    const walk = sftp as unknown as SftpWalkLike
+    const items: TreeItem[] = []
+    for (const remotePath of remotePaths) {
+      const name = localNameFor(remotePath)
+      const item: TreeItem = {
+        name,
+        remotePath,
+        localPath: join(localDir, name),
+        dirs: [],
+        files: [],
+        skipped: 0,
+        bytes: 0
+      }
+      await planInto(walk, remotePath, item.localPath, item, 0)
+      items.push(item)
+    }
+    return { ok: true, items }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * Fetch one planned item.
+ *
+ * Files go one at a time: the channel is shared with the rest of the session, and a
+ * hundred files in flight would spend their time queueing behind each other — the
+ * engine already keeps sixteen chunks of the *current* file busy, which is where the
+ * speed comes from.
+ *
+ * A file that fails does not end the item (the ones after it still have somewhere to
+ * go), but the item is reported as failed, with the count. A cancel breaks the loop and
+ * leaves the ending to the caller: `endTransfer` is what knows it was a cancel rather
+ * than a finish, exactly as it is for a single file.
+ */
+export async function downloadTree(
+  sessionId: string,
+  options: SshConnectOptions,
+  deps: SshBackendDeps,
+  item: TreeItem,
+  hooks?: TransferHooks
+): Promise<SftpTransferResult> {
+  const control = controlFor(hooks)
+  const failures: string[] = []
+  let done = 0
+  try {
+    const { sftp } = await session(sessionId, options, deps)
+    const engine = sftp as unknown as SftpLike
+    for (const dir of item.dirs) await mkdir(dir, { recursive: true })
+    for (const file of item.files) {
+      if (control.aborted()) break
+      try {
+        // The plan already made every directory, but a write has to be able to trust its
+        // own parent: a name that failed to become a directory would otherwise fail here.
+        await mkdir(dirname(file.localPath), { recursive: true })
+        await downloadTo(engine, file.remotePath, file.localPath, {
+          progress: (bytes) => control.progress(done + bytes),
+          aborted: control.aborted
+        })
+        done += file.size
+        // Pin the boundary, so the next file counts from the finished total rather than
+        // from whatever the last chunk happened to report.
+        control.progress(done)
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        failures.push(`${basename(file.remotePath)}: ${reason}`)
+      }
+    }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+
+  if (failures.length > 0) {
+    // No `path` on a failure: the result type says a failed transfer has nothing
+    // trustworthy to point at, and the row is what tells the user where it was going.
+    return {
+      ok: false,
+      message: `${failures.length} of ${item.files.length} files failed: ${failures[0]}`
+    }
+  }
+  return { ok: true, path: item.localPath }
 }

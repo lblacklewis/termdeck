@@ -37,7 +37,15 @@ import { listFontChoices } from './fonts'
 import { clampScale, HistoryStore, SettingsStore, SessionStore } from './store/Stores'
 import { KnownHosts } from './ssh/KnownHosts'
 import { sendRestRequest } from './rest'
-import { closeSftp, downloadFile, listDirectory, remoteSize, uploadFile } from './sftp'
+import {
+  closeSftp,
+  downloadFile,
+  downloadTree,
+  listDirectory,
+  planDownloadTree,
+  remoteSize,
+  uploadFile
+} from './sftp'
 import {
   beginTransfer,
   cancelTransfer,
@@ -1174,6 +1182,94 @@ export function registerIpc(): void {
     'transfer:download',
     (_e, sessionId: string, remotePath: string, localPath: string): Promise<SftpTransferResult> =>
       transferDown(sessionId, remotePath, localPath)
+  )
+
+  /*
+   * One or more remote paths onto the local disk, folders included.
+   *
+   * Rows are booked one at a time, as each item starts, rather than all up front: a row
+   * says "running" and that has to stay true. A folder with a thousand files is still
+   * one row — what the bar counts is bytes, not items.
+   */
+  async function transferPaths(
+    sessionId: string,
+    remotePaths: string[],
+    localDir: string
+  ): Promise<SftpTransferResult> {
+    const target = sftpTarget(sessionId)
+    if (!target) return { ok: false, message: 'SFTP needs a live SSH session.' }
+
+    /*
+     * Planned before anything is booked, so each row can carry the real size: a folder's
+     * percentage is meaningless until the walk has counted what is inside it.
+     */
+    const planned = await planDownloadTree(
+      sessionId,
+      target.options,
+      { knownHosts },
+      remotePaths,
+      localDir
+    )
+    if (!planned.ok) return { ok: false, message: planned.message }
+
+    let failed = 0
+    let firstFailure = ''
+    for (const item of planned.items) {
+      const id = beginTransfer({
+        kind: 'download',
+        sessionId,
+        session: transferHost(sessionId),
+        name: item.name,
+        localPath: item.localPath,
+        remotePath: item.remotePath,
+        size: item.bytes
+      })
+      const result = await downloadTree(sessionId, target.options, { knownHosts }, item, {
+        progress: (bytes) => reportProgress(id, bytes),
+        register: (abort) => onCancelTransfer(id, abort)
+      })
+      const ended = endTransfer(id, result)
+      /*
+       * Cancel belongs to the row it was pressed on, so one cancelled item does not
+       * cancel the rest. A failed item is counted and the batch carries on.
+       */
+      if (!ended.ok && !ended.cancelled) {
+        failed += 1
+        if (!firstFailure) firstFailure = ended.message ?? ''
+      }
+    }
+
+    if (failed > 0) {
+      return { ok: false, message: `${failed} item(s) failed: ${firstFailure}` }
+    }
+    return { ok: true, path: localDir }
+  }
+
+  ipcMain.handle(
+    'sftp:download-paths',
+    async (_e, sessionId: string, remotePaths: string[]): Promise<SftpTransferResult> => {
+      const target = sftpTarget(sessionId)
+      if (!target) return { ok: false, message: 'SFTP needs a live SSH session.' }
+
+      const result = await dialog.showOpenDialog({
+        title: 'Save into a folder',
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ok: false, cancelled: true }
+      }
+      return transferPaths(sessionId, remotePaths, result.filePaths[0])
+    }
+  )
+
+  ipcMain.handle(
+    'transfer:download-paths',
+    (
+      _e,
+      sessionId: string,
+      remotePaths: string[],
+      localDir: string
+    ): Promise<SftpTransferResult> => transferPaths(sessionId, remotePaths, localDir)
   )
 
   ipcMain.handle('transfer:list', (): TransferInfo[] => listTransfers())

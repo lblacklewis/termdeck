@@ -13,7 +13,7 @@
 const path = require('node:path')
 const os = require('node:os')
 const fs = require('node:fs')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, dialog } = require('electron')
 
 const sshFixture = require('./sshfixture.cjs')
 
@@ -70,6 +70,27 @@ async function main() {
   const TINY_URI = 'file:///' + path.join(transferDir, 'td-probe-tiny.bin').split(path.sep).join('/')
   const TINY_SIZE = 4096
   const HUGE_SIZE = 48 * 1024 * 1024
+
+  /*
+   * Where a folder download lands, and the one thing a probe cannot do for itself: answer
+   * the destination dialog. Stubbing the OS boundary here — rather than inside the probe —
+   * is what lets the toolbar button's real handler run while the folder is decided.
+   */
+  const SFT_DL_ROOT = path.join(ROOT, 'node_modules', '.smoke-data', 'sftp-download')
+  fs.rmSync(SFT_DL_ROOT, { recursive: true, force: true })
+  fs.mkdirSync(SFT_DL_ROOT, { recursive: true })
+  const realOpenDialog = dialog.showOpenDialog
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [SFT_DL_ROOT] })
+  /*
+   * And a redirected Save-As. The panel only asks that question for a single plain file;
+   * if a later change brings the old behaviour back, the probe should go red on the
+   * assertion rather than sit behind a modal dialog that nobody is there to answer.
+   */
+  const realSaveDialog = dialog.showSaveDialog
+  dialog.showSaveDialog = async () => ({
+    canceled: false,
+    filePath: path.join(SFT_DL_ROOT, 'save-as.tmp')
+  })
   fs.writeFileSync(TINY, Buffer.alloc(TINY_SIZE, 7))
   fs.writeFileSync(HUGE, Buffer.alloc(HUGE_SIZE, 7))
   fs.rmSync(TINY_BACK, { force: true })
@@ -887,8 +908,8 @@ async function main() {
       if (dirRow) openRowMenu(dirRow)
       await wait(250)
       const dirItems = menuIds()
-      push('a directory is offered as open, not as download',
-        dirItems.includes('open') && !dirItems.includes('download'), 'items=' + dirItems.join(','))
+      push('a directory is offered as open and as a folder download',
+        dirItems.includes('open') && dirItems.includes('download'), 'items=' + dirItems.join(','))
 
       const propsItem = document.querySelector('[data-menu-id="properties"]')
       if (propsItem) propsItem.click()
@@ -907,6 +928,131 @@ async function main() {
       await wait(200)
       push('the properties panel closes',
         !document.querySelector('[data-testid="sftp-properties"]'))
+
+      /*
+       * ---- folders, and several rows at once ------------------------------
+       *
+       * Two things to prove: that a folder comes down as a tree rather than as a failure,
+       * and that the selection can hold more than one row. Everything here is renderer
+       * code, so the evidence it can see is the DOM and window.termdeck; the disk is
+       * checked from the main process afterwards, and the destination dialog is stubbed
+       * there too (SFT_DL_ROOT below), because neither is renderer business.
+       */
+      step = 'sftp folder download'
+      /*
+       * The session is resolved here rather than borrowed from the transfer tests further
+       * down: those declare their own later in this script, and reading a const before
+       * its declaration is a temporal-dead-zone error that takes the whole probe with it.
+       */
+      const sftpSession = (await window.termdeck.listSessions()).find((s) => s.kind === 'ssh')
+      const sftpSessionId = sftpSession ? sftpSession.id : ''
+      const rowOf = (name) => document.querySelector('[data-sftp-entry="' + name + '"]')
+      const clickRow = (name, withCtrl) => {
+        const row = rowOf(name)
+        if (row) {
+          row.dispatchEvent(new MouseEvent('click', {
+            bubbles: true, cancelable: true, ctrlKey: !!withCtrl
+          }))
+        }
+        return row
+      }
+      const selectedRows = () => document.querySelectorAll('.td-sftp-row.is-selected').length
+      const dlButton = () => document.querySelector('[data-testid="sftp-download"]')
+      const waitRow = async (name, timeout) => {
+        const deadline = Date.now() + timeout
+        while (Date.now() < deadline) {
+          const rows = await window.termdeck.listTransfers()
+          const row = rows.find((t) => t.name === name && t.status === 'done')
+          /*
+           * Finished *and* byte-complete, so a row that says done with half the bytes
+           * cannot pass for a folder that never finished walking. An empty file is a
+           * legitimate size of zero, so this compares done to size rather than insisting
+           * on a positive size — /etc/.pwd.lock is the file that taught the probe that.
+           */
+          if (row && row.done === row.size) return true
+          await new Promise((r) => setTimeout(r, 250))
+        }
+        return false
+      }
+
+      const firstFile = fileRow ? fileRow.getAttribute('data-sftp-entry') : 'passwd'
+      clickRow(firstFile)
+      await wait(150)
+      push('a plain click selects exactly one row', selectedRows() === 1,
+        'selected=' + selectedRows())
+
+      const others = [...document.querySelectorAll('[data-sftp-entry][data-sftp-type="file"]')]
+        .map((el) => el.getAttribute('data-sftp-entry'))
+        .filter((name) => name !== firstFile)
+        .slice(0, 2)
+      push('the listing has at least three files to work with', others.length === 2,
+        'others=' + others.join(','))
+      for (const name of others) {
+        clickRow(name, true)
+        await wait(100)
+      }
+      push('a ctrl-click adds to the selection instead of replacing it',
+        selectedRows() === 1 + others.length,
+        'selected=' + selectedRows() + ' wanted=' + (1 + others.length))
+
+      if (others.length === 2) {
+        const countTitle = (dlButton() || {}).title || ''
+        push('the toolbar title says how many rows are selected',
+          countTitle.indexOf('3') !== -1, 'title=' + countTitle)
+        /*
+         * Through the toolbar, not a hand-built call: the panel is what turns the three
+         * selected rows into remote paths, and passing names here instead would quietly
+         * ask the server for files called "passwd" in its home directory.
+         */
+        if (dlButton()) dlButton().click()
+      }
+      const picked = [firstFile].concat(others)
+      let everyRowDone = true
+      for (const name of picked) {
+        if (!(await waitRow(name, 20000))) everyRowDone = false
+      }
+      push('downloading several rows finishes every one of them', everyRowDone,
+        'rows=' + JSON.stringify((await window.termdeck.listTransfers()).map((t) => t.name + ':' + t.status)))
+
+      /*
+       * And the same transfer without a dialog in front of it, for one file whose name is
+       * known here — this is the download the main process checks on disk afterwards.
+       */
+      const oneFile = await window.termdeck.startDownloadPaths(
+        sftpSessionId, [pathShown() + '/hostname'], ${JSON.stringify(SFT_DL_ROOT)})
+      push('one file through the dialog-free entry reports success', oneFile.ok === true,
+        'result=' + JSON.stringify(oneFile))
+      push('and it finishes as well', await waitRow('hostname', 20000))
+
+      /*
+       * The folder itself, through the UI: the toolbar button, the destination dialog
+       * (stubbed in the main process) and the recursive walk behind them.
+       */
+      const dirNames = [...document.querySelectorAll('[data-sftp-entry][data-sftp-type="directory"]')]
+        .map((el) => el.getAttribute('data-sftp-entry'))
+      const folder = dirNames.indexOf('ssh') !== -1
+        ? 'ssh'
+        : dirNames.indexOf('pam.d') !== -1 ? 'pam.d' : dirNames[0]
+
+      const folderRow = clickRow(folder)
+      await wait(150)
+      push('the download button is enabled for a folder',
+        !!folderRow && !!dlButton() && dlButton().disabled === false,
+        dlButton() ? 'disabled=' + dlButton().disabled : 'missing')
+      if (dlButton()) dlButton().click()
+      push('downloading a folder reaches a finished row', await waitRow(folder, 30000),
+        'folder=' + folder + ' rows=' + JSON.stringify((await window.termdeck.listTransfers()).map((t) => t.name + ':' + t.status)))
+      const folderRowInfo = (await window.termdeck.listTransfers()).find((t) => t.name === folder) || {}
+      push('the row names where the tree landed',
+        String(folderRowInfo.localPath || '').indexOf(folder) !== -1,
+        'localPath=' + folderRowInfo.localPath)
+
+      /*
+       * Finished rows would otherwise be standing in the transfers list when the section
+       * below opens the window and expects to find it idle. The assertions above have all
+       * run by now, and the files stay on disk for the main process to check.
+       */
+      await window.termdeck.clearFinishedTransfers()
 
       // The empty part of the list belongs to the folder on screen.
       const listEl = document.querySelector('[data-testid="sftp-list"]')
@@ -1190,6 +1336,43 @@ async function main() {
     report(await win.webContents.executeJavaScript(probe))
   } catch (err) {
     report([{ name: 'drawer probe', ok: false, detail: String((err && err.message) || err) }])
+  }
+
+  /*
+   * The bytes have to be on the disk, not merely reported as done: the renderer cannot see
+   * the file system, so this half of the folder download is checked from here. The folder's
+   * name is chosen by the probe, so what is looked for is *a* directory that came down with
+   * files inside it rather than one particular name.
+   */
+  try {
+    const localSize = (name) => {
+      const target = path.join(SFT_DL_ROOT, name)
+      return fs.existsSync(target) ? fs.statSync(target).size : -1
+    }
+    const trees = fs.existsSync(SFT_DL_ROOT)
+      ? fs
+          .readdirSync(SFT_DL_ROOT, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => ({
+            name: entry.name,
+            files: fs.readdirSync(path.join(SFT_DL_ROOT, entry.name)).length
+          }))
+      : []
+    report([
+      {
+        name: 'a downloaded file is on the local disk',
+        ok: localSize('hostname') > 0,
+        detail: 'hostname=' + localSize('hostname')
+      },
+      {
+        name: 'and a downloaded folder is a directory holding its files',
+        ok: trees.some((tree) => tree.files > 0),
+        detail: JSON.stringify(trees)
+      }
+    ])
+  } finally {
+    dialog.showOpenDialog = realOpenDialog
+    dialog.showSaveDialog = realSaveDialog
   }
 
   // ---- 5b. the history timestamp is a hover detail ------------------------

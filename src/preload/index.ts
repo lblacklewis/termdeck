@@ -252,6 +252,19 @@ const api = {
     localPath: string
   ): Promise<SftpTransferResult> =>
     ipcRenderer.invoke('transfer:upload', sessionId, remoteDir, localPath),
+  /*
+   * Several entries at once, folders included: the user picks a folder to save into, and
+   * each entry becomes a transfer row of its own.
+   */
+  sftpDownloadPaths: (sessionId: string, remotePaths: string[]): Promise<SftpTransferResult> =>
+    ipcRenderer.invoke('sftp:download-paths', sessionId, remotePaths),
+  /** The same without the folder dialog — what a probe drives. */
+  startDownloadPaths: (
+    sessionId: string,
+    remotePaths: string[],
+    localDir: string
+  ): Promise<SftpTransferResult> =>
+    ipcRenderer.invoke('transfer:download-paths', sessionId, remotePaths, localDir),
   startDownload: (
     sessionId: string,
     remotePath: string,
