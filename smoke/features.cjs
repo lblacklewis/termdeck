@@ -897,6 +897,57 @@ async function main() {
       push('a word copied afterwards has no newline added',
         !wordClip.endsWith(String.fromCharCode(10)), JSON.stringify(wordClip))
 
+      // --- the equals sign and the dollar ----------------------------------
+      /*
+       * Two characters joined the separator list on 2026-11-28, both from the same
+       * request line ("双击选词的时候 = 左右需要划分一下", then "再加上一个 $"): the equals
+       * sign and the dollar. Both used to be left out on the theory that they live
+       * inside a token (KEY=value, --flag=value, $PATH) far more often than they end
+       * one, and the price of that was a double-click on the name dragging the whole
+       * thing onto the clipboard. The dashes still attached to the name, and the dollar
+       * being dropped, are the checks that the split happens at those two characters and
+       * nowhere else.
+       *
+       * Each press aims at the middle of a run rather than at a boundary: which column a
+       * given pixel rounds to inside xterm is not worth pinning down, and what the user
+       * asked for is that the two halves come apart.
+       */
+      term.reset()
+      term.write('KEY=value' + String.fromCharCode(13) + String.fromCharCode(10))
+      await new Promise((r) => setTimeout(r, 500))
+
+      press(1, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const nameSel = term.getSelection()
+      push('a double-click on the name of an assignment stops at the equals',
+        nameSel === 'KEY', JSON.stringify(nameSel))
+
+      press(6, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const valueSel = term.getSelection()
+      push('a double-click on the value of an assignment stops at the equals',
+        valueSel === 'value', JSON.stringify(valueSel))
+
+      term.reset()
+      term.write('--flag=value' + String.fromCharCode(13) + String.fromCharCode(10))
+      await new Promise((r) => setTimeout(r, 500))
+
+      press(3, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const flagSel = term.getSelection()
+      push('dashes still belong to the name, so --flag=value splits as --flag / value',
+        flagSel === '--flag', JSON.stringify(flagSel))
+
+      term.reset()
+      term.write('$PATH' + String.fromCharCode(13) + String.fromCharCode(10))
+      await new Promise((r) => setTimeout(r, 500))
+
+      press(2, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const dollarSel = term.getSelection()
+      push('a double-click on the name after a dollar picks just the name',
+        dollarSel === 'PATH', JSON.stringify(dollarSel))
+
       // --- paste on right click -------------------------------------------
       // A single-line payload, because multi-line text deliberately raises the
       // confirmation guard (covered separately below).

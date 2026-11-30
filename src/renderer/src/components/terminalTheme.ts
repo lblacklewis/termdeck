@@ -53,10 +53,18 @@ export function xtermCursorStyle(
  * xterm's default is ` ()[]{}',"` plus a backtick, which leaves the colon inside a
  * word: double-clicking `key` in `key: value` selected `key:` and put the separator on
  * the clipboard, where it is purely in the way. The comma and semicolon are the same
- * kind of trailing punctuation, so they go in too. The `=` is deliberately *not* here —
- * it sits inside a token (`--flag=value`, `KEY=value`) far more often than after one.
+ * kind of trailing punctuation, so they go in too.
+ *
+ * The `=` and the `$` were both left out for a long time — an `=` sits inside a token
+ * (`--flag=value`, `KEY=value`) and a `$` in front of one (`$PATH`) far more often than
+ * they end one — but the user asked for the other trade-off: a double-click on either
+ * half of an assignment, or on the name after a `$`, dragged the whole thing onto the
+ * clipboard, and copying just the name (or the path on the right of an `=`) is the
+ * common case. They are separators now; `smoke:features` pins the halves of
+ * `KEY=value`, the dashes staying attached to the name on the left of one, and `$PATH`
+ * giving up `PATH`.
  */
-const WORD_SEPARATOR = ' ()[]{}\',"`:,;'
+const WORD_SEPARATOR = ' ()[]{}\',"`:,;=$'
 
 /** Terminal options derived from user settings. */
 export function buildTerminalOptions(settings: TerminalSettings): ITerminalOptions {
