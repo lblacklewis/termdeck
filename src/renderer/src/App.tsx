@@ -380,7 +380,19 @@ export function App(): JSX.Element {
   const [confirmAction, setConfirmAction] = useState<
     { kind: 'delete-folder'; id: string; name: string; hosts: number; groups: number } | null
   >(null)
-  const [toast, setToast] = useState<string | null>(null)
+  /**
+   * The toast carries its own tone.
+   *
+   * It is the one place a passing message appears, and failures land here as well as
+   * successes. One colour therefore cannot be right: the error red made a finished
+   * download read as a failure. Success is the default, because most messages are facts
+   * ("Saved ...", "Copied 12 lines"), and the paths that report a failure say so.
+   */
+  const [toast, setToastState] = useState<{ text: string; tone: 'info' | 'error' } | null>(null)
+  /** A success, or a plain fact worth a glance. */
+  const setToast = (text: string): void => setToastState({ text, tone: 'info' })
+  /** Something that did not work: the same toast, in the error colour. */
+  const setToastError = (text: string): void => setToastState({ text, tone: 'error' })
 
   /*
    * A toast is a glance, not a panel: it goes away on its own.
@@ -388,11 +400,11 @@ export function App(): JSX.Element {
    * It used to stay until clicked, which meant a message from ten minutes ago sat
    * at the bottom of the window looking like the current state of things. Clicking
    * still dismisses it early, and a new message restarts the timer because the
-   * effect is keyed on the text.
+   * effect is keyed on the message.
    */
   useEffect(() => {
     if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), TOAST_MS)
+    const timer = window.setTimeout(() => setToastState(null), TOAST_MS)
     return () => window.clearTimeout(timer)
   }, [toast])
   /** Error from a toast-style connection attempt (no dialog on screen). */
@@ -1874,7 +1886,7 @@ export function App(): JSX.Element {
     void api
       .setFullScreen(!focusMode)
       .then(setFocusMode)
-      .catch(() => setToast('Full screen is unavailable in this window.'))
+      .catch(() => setToastError('Full screen is unavailable in this window.'))
   }, [focusMode])
 
   // ---- lock screen --------------------------------------------------------
@@ -2499,7 +2511,7 @@ export function App(): JSX.Element {
       if (payload.kind === 'session') await api.moveSession(payload.id, parentId)
       else await api.moveFolder(payload.id, parentId)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2508,7 +2520,7 @@ export function App(): JSX.Element {
     try {
       await api.moveSession(sessionId, parentId)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2519,7 +2531,7 @@ export function App(): JSX.Element {
     try {
       await api.saveFolder({ id: folderId, name: folder.name, parentId })
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2527,7 +2539,7 @@ export function App(): JSX.Element {
     try {
       await api.saveFolder({ name, parentId })
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2553,7 +2565,7 @@ export function App(): JSX.Element {
       if (target.kind === 'new-folder') void createFolder(target.parentId, name)
       else
         void api.saveFolder({ id: target.id, name }).catch((err: unknown) => {
-          setToast(err instanceof Error ? err.message : String(err))
+          setToastError(err instanceof Error ? err.message : String(err))
         })
     },
     [createFolder, namePrompt]
@@ -2684,7 +2696,7 @@ export function App(): JSX.Element {
         setSettings(next)
         setSnippetEditor(null)
       } catch (err) {
-        setToast(err instanceof Error ? err.message : String(err))
+        setToastError(err instanceof Error ? err.message : String(err))
       }
     },
     []
@@ -2702,7 +2714,7 @@ export function App(): JSX.Element {
     try {
       setSettings(await api.saveSnippet({ id, label: snippet.label, command: snippet.command, group }))
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2711,7 +2723,7 @@ export function App(): JSX.Element {
       setSettings(await api.deleteSnippet(id))
       setSnippetEditor(null)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2732,7 +2744,7 @@ export function App(): JSX.Element {
         copyCredentialFrom: session.id
       })
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2747,7 +2759,7 @@ export function App(): JSX.Element {
     try {
       await api.deleteSessions(ids)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2755,7 +2767,7 @@ export function App(): JSX.Element {
     try {
       await api.duplicateSessions(ids)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2763,7 +2775,7 @@ export function App(): JSX.Element {
     try {
       await api.moveSessions(ids, parentId)
     } catch (err) {
-      setToast(err instanceof Error ? err.message : String(err))
+      setToastError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
@@ -2900,7 +2912,7 @@ export function App(): JSX.Element {
         await api.copyToClipboard(text)
         setToast(`Copied ${text.split('\n').length} lines from “${title}”`)
       } catch (err) {
-        setToast(err instanceof Error ? err.message : String(err))
+        setToastError(err instanceof Error ? err.message : String(err))
       }
     },
     []
@@ -2927,10 +2939,10 @@ export function App(): JSX.Element {
           log('info', `Saved output of ${title} to ${result.path}`)
           setToast(`Saved to ${result.path}`)
         } else if (!result.cancelled) {
-          setToast(`Could not save: ${result.message}`)
+          setToastError(`Could not save: ${result.message}`)
         }
       } catch (err) {
-        setToast(err instanceof Error ? err.message : String(err))
+        setToastError(err instanceof Error ? err.message : String(err))
       }
     },
     [log]
@@ -4115,8 +4127,11 @@ export function App(): JSX.Element {
       )}
 
       {toast && (
-        <div className="td-toast" onMouseDown={() => setToast(null)}>
-          {toast}
+        <div
+          className={toast.tone === 'error' ? 'td-toast td-toast-error' : 'td-toast'}
+          onMouseDown={() => setToastState(null)}
+        >
+          {toast.text}
         </div>
       )}
 

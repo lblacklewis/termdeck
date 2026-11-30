@@ -170,6 +170,13 @@
   --td-warn-soft: #2a2318;
   --td-warn-border: #4a3c22;
   --td-warn-text: #e6c07b;
+  /*
+   * The success tone, for a message that reports something that worked. Same shape as
+   * the danger and warn trios so the toast can swap all three at once.
+   */
+  --td-ok-soft: #17241d;
+  --td-ok-border: #2f5140;
+  --td-ok-text: #8fd6a8;
   --td-folder-line: #232a36;
 
   /*
@@ -2016,13 +2023,26 @@ kbd {
   bottom: 26px;
   transform: translateX(-50%);
   padding: 9px 15px;
-  background: var(--td-danger-soft);
-  border: 1px solid var(--td-danger-border);
+  background: var(--td-ok-soft);
+  border: 1px solid var(--td-ok-border);
   border-radius: 7px;
-  color: var(--td-danger-text);
+  color: var(--td-ok-text);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   z-index: 200;
+}
+
+/*
+ * The same toast for something that did not work.
+ *
+ * One element with two tones on purpose: where it appears, how long it stays and how it
+ * is dismissed are identical, and only what it is telling you changes. It used to be red
+ * always, which made a finished download read as a failure.
+ */
+.td-toast-error {
+  background: var(--td-danger-soft);
+  border-color: var(--td-danger-border);
+  color: var(--td-danger-text);
 }
 
 /* The tree root is a drop zone for "move back to the top level". */
@@ -3204,11 +3224,17 @@ kbd {
 }
 
 .td-toast {
-  background: var(--td-danger-soft);
-  border: 1px solid var(--td-danger-border);
+  background: var(--td-ok-soft);
+  border: 1px solid var(--td-ok-border);
   border-radius: var(--td-radius-lg);
-  color: var(--td-danger-text);
+  color: var(--td-ok-text);
   box-shadow: var(--td-shadow-lg);
+}
+
+.td-toast-error {
+  background: var(--td-danger-soft);
+  border-color: var(--td-danger-border);
+  color: var(--td-danger-text);
 }
 
 /* ---- host key ---------------------------------------------------------- */

@@ -1040,6 +1040,33 @@ async function main() {
         !!folderRow && !!dlButton() && dlButton().disabled === false,
         dlButton() ? 'disabled=' + dlButton().disabled : 'missing')
       if (dlButton()) dlButton().click()
+      /*
+       * And the notice it puts up has to read as a success. The toast is one element with
+       * two tones; it used to be painted in the error colour always, which made a finished
+       * download look like a failure. The colour is compared against the danger token
+       * rather than a literal, so a restyle of either tone keeps this honest.
+       */
+      const wanted = ${JSON.stringify(SFT_DL_ROOT)}
+      // waitFor answers with a boolean, so the element is looked up again afterwards.
+      await waitFor(() => {
+        const el = document.querySelector('.td-toast')
+        return !!(el && (el.textContent || '').indexOf(wanted) !== -1)
+      }, 6000)
+      const notice = document.querySelector('.td-toast')
+      const noticeText = notice ? notice.textContent || '' : ''
+      const dangerRef = document.createElement('div')
+      dangerRef.style.backgroundColor = 'var(--td-danger-soft)'
+      dangerRef.style.position = 'fixed'
+      dangerRef.style.left = '-9999px'
+      document.body.appendChild(dangerRef)
+      const dangerColor = getComputedStyle(dangerRef).backgroundColor
+      const noticeColor = notice ? getComputedStyle(notice).backgroundColor : ''
+      document.body.removeChild(dangerRef)
+      push('a finished download is announced in a notice',
+        !!notice && noticeText.indexOf(wanted) !== -1, 'text=' + noticeText)
+      push('and that notice is not painted in the error colour',
+        !!notice && noticeColor !== dangerColor,
+        'notice=' + noticeColor + ' danger=' + dangerColor)
       push('downloading a folder reaches a finished row', await waitRow(folder, 30000),
         'folder=' + folder + ' rows=' + JSON.stringify((await window.termdeck.listTransfers()).map((t) => t.name + ':' + t.status)))
       const folderRowInfo = (await window.termdeck.listTransfers()).find((t) => t.name === folder) || {}
