@@ -293,6 +293,127 @@ async function main() {
         item.click()
         await wait(1500)
       }
+
+      /*
+       * ---- the column under the two things that move lines --------------------
+       *
+       * A full-screen program (vim, less, htop, tmux) draws on the alternate buffer,
+       * and a resize re-wraps the buffer in place. Both remap line numbers without
+       * scrolling anything off, and the report was that the times then jumped around:
+       * the parallel array was being read against lines it no longer described.
+       *
+       * The terminal is driven directly with the same byte sequences those programs
+       * send. This runs last because a reset clears the screen, and the Save-output
+       * step above reads that screen.
+       */
+      await setStamp(true)
+      await wait(300)
+      const stampEntry = window.__tdTerminals ? window.__tdTerminals[sessionId] : null
+      const stampTerm = stampEntry && stampEntry.term
+      const stamps = stampEntry && stampEntry.stamps
+      const countStamps = () => {
+        let n = 0
+        for (let i = 0; i < 400; i++) if (stamps.at(i)) n++
+        return n
+      }
+      const firstStamped = () => {
+        for (let i = 0; i < 400; i++) if (stamps.at(i)) return i
+        return -1
+      }
+      if (stampTerm && stamps) {
+        const esc = '\\u001b'
+
+        // A full-screen program takes the screen. Its rows have nothing to do with the
+        // scrollback, so nothing may be drawn beside them.
+        stampTerm.write(esc + '[?1049h')
+        await wait(400)
+        let altLabelled = 0
+        const altBuffer = stampTerm.buffer.active
+        for (let r = 0; r < stampTerm.rows; r++) {
+          if (stamps.labelAt(altBuffer.viewportY + r)) altLabelled++
+        }
+        push('the alternate screen draws no scrollback timestamps', altLabelled === 0,
+          'labelled=' + altLabelled + ' rows=' + stampTerm.rows + ' type=' + altBuffer.type)
+
+        // ... and it gives the screen back exactly as it found it.
+        stampTerm.write(esc + '[?1049l')
+        await wait(400)
+        const backAgain = firstStamped()
+        push('and leaving it leaves the stamps alone', backAgain >= 0 && !!stamps.at(backAgain),
+          'first=' + backAgain + ' at=' + (backAgain >= 0 ? stamps.at(backAgain) : 'none'))
+
+        // A reset throws the buffer away. Those lines cannot be placed any more, and a
+        // blank cell is the honest answer — the old code kept showing their times.
+        const beforeReset = countStamps()
+        const resetIndex = firstStamped()
+        stampTerm.write(esc + 'c')
+        await wait(400)
+        push('a terminal reset drops the stamps it can no longer place',
+          beforeReset > 0 && countStamps() === 0,
+          'before=' + beforeReset + ' after=' + countStamps() + ' wasAt=' +
+            (resetIndex >= 0 ? resetIndex : 'none'))
+
+        // ... and the column comes back for output written after it.
+        stampTerm.write('echo reset-check\\r\\n')
+        await wait(800)
+        push('and output written after the reset is stamped again', countStamps() > 0,
+          'stamps=' + countStamps())
+
+        /*
+         * A resize re-wraps the buffer, which moves text between rows. The times cannot be
+         * followed index by index, so they are re-anchored to the bottom: whatever sits on
+         * the newest line keeps the time it had, and the column fills in from there. The
+         * resize is made narrower on purpose, which is the direction that grows the buffer.
+         */
+        const lastLineAt = () => {
+          const buf = stampTerm.buffer.active
+          for (let i = buf.length - 1; i >= 0; i--) {
+            const line = buf.getLine(i)
+            if (line && line.translateToString(true).length > 0) return i
+          }
+          return -1
+        }
+        /*
+         * Fill the screen with long lines, then write a short marker a second later. Narrowing
+         * the terminal now has to re-wrap those lines and push the buffer's base up — a real
+         * re-wrap, unlike a resize that nothing has to move for — and the marker carries a
+         * second of its own, so a mapping that was carried across by index is visible: the
+         * marker would come back showing an older line's second, or no time at all.
+         */
+        const shape = () => {
+          const buf = stampTerm.buffer.active
+          return stampTerm.cols + 'x' + stampTerm.rows + ' len=' + buf.length + ' base=' + buf.baseY
+        }
+        const beforeShape = shape()
+        const long = 'reflow-' + Date.now() + '-' +
+          'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' +
+          'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+        for (let i = 0; i < 14; i++) stampTerm.write(long + '\\r\\n')
+        await wait(1300)
+        stampTerm.write('REFLOW_MARKER\\r\\n')
+        await wait(400)
+        const beforeIdx = lastLineAt()
+        const beforeLast = beforeIdx >= 0 ? stamps.at(beforeIdx) : null
+        stampTerm.resize(Math.max(20, stampTerm.cols - 40), stampTerm.rows)
+        const midShape = shape()
+        // Precondition, not a result: without a re-wrap there is nothing to test here.
+        push('resizing the terminal re-wraps the buffer', midShape !== beforeShape,
+          'shape=' + beforeShape + ' -> ' + midShape)
+        /*
+         * Read straight away, with no wait. The app re-fits the terminal to its pane on the
+         * next frame, which puts the width back and hides what this is about — the re-wrap
+         * itself is what moves text between rows.
+         */
+        const afterIdx = lastLineAt()
+        const afterLast = afterIdx >= 0 ? stamps.at(afterIdx) : null
+        push('the newest line keeps its timestamp across a resize',
+          !!beforeLast && afterLast === beforeLast,
+          'before=' + beforeLast + '@' + beforeIdx + ' after=' + afterLast + '@' + afterIdx +
+            ' shape=' + beforeShape + ' -> ' + midShape)
+        // Put the terminal back the way the app wants it before anything else reads it.
+        await wait(600)
+      }
+      await setStamp(false)
       return out
       } catch (err) {
         // Report the page-side failure instead of a bare "script failed".

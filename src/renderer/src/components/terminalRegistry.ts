@@ -215,15 +215,90 @@ function secondOf(at: number): number {
  * text. Times are held in a parallel array and shifted whenever lines scroll off
  * the top of the buffer, which keeps the array exactly as long as the buffer and
  * needs no per-line markers.
+ *
+ * Two things move lines *without* scrolling them off, and neither can be followed by
+ * index:
+ *
+ * - The alternate screen. A full-screen program (vim, less, htop, tmux) draws on a
+ *   second buffer whose line numbers have nothing to do with the scrollback. xterm
+ *   keeps the normal buffer untouched underneath, so nothing is recorded — and
+ *   nothing dropped — while that screen is up, and the stamps are still right when
+ *   the program exits.
+ * - A re-wrap or a reset. Resizing re-wraps the buffer and `\x1bc` throws it away, and in
+ *   both the same index ends up holding different text — but they are not the same case,
+ *   and they are told apart by what the buffer looks like afterwards. A re-wrap keeps the
+ *   bottom of the buffer where it was, so the times are re-anchored there: the newest
+ *   lines keep the times they had, which is where the eye is, and the drift that comes
+ *   from following a reflow as if it were a scroll is gone. A reset leaves nothing behind
+ *   but blank rows, so the times are dropped outright. Either way a line is never shown
+ *   against a time that was measured for different text, which is what made the column
+ *   look like it was jumping between wrong times.
  */
 export class LineTimestamps {
   private times: Array<number | null> = []
-  /** Buffer length at the last sync, so growth can be detected. */
+  /** Buffer line count and base at the last sync, so moves can be detected. */
   private seenBaseY = 0
+  /** Set by `rewrap()`: the next sync must re-anchor instead of following a scroll. */
+  private rewrapped = false
 
   constructor(private readonly term: Terminal) {
     this.seenBaseY = term.buffer.active.baseY
     this.sync()
+  }
+
+  /**
+   * A resize re-wrapped the buffer, so the times are re-anchored to its bottom.
+   *
+   * Called from the terminal's own resize event, which is the only way to tell a re-wrap
+   * from a scroll: both move the base and the line count, and the difference is that a
+   * re-wrap keeps the *bottom* of the buffer where it was. Anchoring there keeps the rows
+   * the user is looking at right — following a scroll instead shifted the whole column by
+   * a reflow's worth of lines, which is what made the times look like they were jumping.
+   */
+  rewrap(): void {
+    this.rewrapped = true
+    this.sync()
+  }
+
+  /**
+   * Forget the mapping, because the buffer was cleared.
+   *
+   * Every time goes, and nothing is invented to replace them: the lines that survive a
+   * clear are the blank ones, which have no arrival to report, and the next text to land
+   * is stamped as it arrives.
+   */
+  reset(): void {
+    const buffer = this.term.buffer.active
+    this.times = new Array<number | null>(buffer.length).fill(null)
+    this.rewrapped = false
+    this.seenBaseY = buffer.baseY
+  }
+
+  /**
+   * True when the text the array has times for has been taken away.
+   *
+   * Only a reset or a clear does that, and xterm 6 has no event for either, so it is
+   * recognised by its result: the newest stamped lines are blank now. A line's text can
+   * be *replaced*, but it cannot become empty unless something erased it — so a stamp on
+   * a blank line is a leftover, and the honest answer for those lines is no time at all.
+   */
+  private cleared(): boolean {
+    const buffer = this.term.buffer.active
+    /*
+     * A `clear` (erase in display) moves the viewport's content up into the scrollback,
+     * so the base grows and the text is still there — it must not count as a clear. A
+     * reset throws the buffer away instead, and that never grows the base.
+     */
+    if (buffer.baseY > this.seenBaseY) return false
+    let checked = 0
+    for (let i = this.times.length - 1; i >= 0 && checked < 5; i--) {
+      const time = this.times[i]
+      if (time === null || time === undefined) continue
+      checked++
+      const line = buffer.getLine(i)
+      if (line && line.translateToString(true).length > 0) return false
+    }
+    return checked > 0
   }
 
   /** Call after every write; stamps newly written lines and follows scrolling. */
@@ -231,10 +306,26 @@ export class LineTimestamps {
     const buffer = this.term.buffer.active
     const now = Date.now()
 
-    // Lines scrolled off the top leave the buffer; drop their timestamps so the
-    // array stays aligned with the buffer's line numbers.
+    // See the class comment: the alternate screen is a different buffer entirely.
+    if (buffer.type === 'alternate') return
+
+    if (this.cleared()) this.reset()
+
     const scrolled = buffer.baseY - this.seenBaseY
-    if (scrolled > 0) {
+    if (this.rewrapped || scrolled < 0 || buffer.length < this.times.length) {
+      /*
+       * Not a scroll: the buffer was re-wrapped (flagged by `rewrap`), or lines were
+       * dropped from the top by an erase of the scrollback (`\x1b[3J`, which lowers the
+       * base without anything new arriving). The bottom of the buffer still holds what it
+       * held, so the times — the newest of which live at the tail — are re-anchored there.
+       */
+      const overflow = this.times.length - buffer.length
+      if (overflow > 0) this.times.splice(0, overflow)
+      for (let i = 0; i < -overflow; i++) this.times.unshift(null)
+      this.rewrapped = false
+      this.seenBaseY = buffer.baseY
+    } else if (scrolled > 0) {
+      // A plain scroll: lines left the top of the buffer, and their times leave with them.
       this.times.splice(0, scrolled)
       this.seenBaseY = buffer.baseY
     }
@@ -250,8 +341,15 @@ export class LineTimestamps {
     }
   }
 
-  /** Timestamp for a buffer line, or null when the line was never written. */
+  /**
+   * Timestamp for a buffer line, or null when the line was never written.
+   *
+   * Also null while a full-screen program owns the screen, and for every line once
+   * the buffer has been remapped behind our back: a blank cell is a smaller lie than
+   * a time that belongs to some other line.
+   */
   at(line: number): string | null {
+    if (this.unusable()) return null
     const t = this.times[line]
     return t === null || t === undefined ? null : formatStamp(t)
   }
@@ -265,6 +363,7 @@ export class LineTimestamps {
    * second is left blank — so the eye follows the transitions instead.
    */
   labelAt(line: number): string | null {
+    if (this.unusable()) return null
     const t = this.times[line]
     if (t === null || t === undefined) return null
     const previous = line > 0 ? this.times[line - 1] : null
@@ -272,6 +371,18 @@ export class LineTimestamps {
       return null
     }
     return formatStamp(t)
+  }
+
+  /**
+   * True when the array says nothing about the buffer that is on screen now.
+   *
+   * The alternate screen is the whole of it: a full-screen program draws on a second
+   * buffer whose line numbers have nothing to do with the scrollback, and its own rows
+   * have no arrival times to show. Everything else is handled in `sync`, so a read that
+   * lands between two syncs still shows times that belong to the lines they name.
+   */
+  private unusable(): boolean {
+    return this.term.buffer.active.type === 'alternate'
   }
 
   /** Total buffer lines, so a gutter can match the terminal's row count. */

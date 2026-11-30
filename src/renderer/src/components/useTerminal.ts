@@ -407,6 +407,14 @@ export function useTerminal(
     // the gutter renders its full height of blank rows next to real output.
     const stamps = new LineTimestamps(term)
     const writeParsedSub = term.onWriteParsed(() => stamps.sync())
+    /*
+     * A resize re-wraps the buffer, so text moves between rows and the parallel array of
+     * times no longer lines up with it. `onWriteParsed` would only notice that on the next
+     * write, so the terminal's own resize event re-anchors the times to the bottom of the
+     * buffer right away: the newest lines keep the times they had, instead of the whole
+     * column shifting by a reflow's worth of rows.
+     */
+    const stampResizeSub = term.onResize(() => stamps.rewrap())
     applyCursorBlink(container, optionsRef.current.terminal.cursorBlink, optionsRef.current.terminal.cursorBlinkMs)
 
     // Test hook: lets the smoke harness drive a real selection, which is what
@@ -576,6 +584,7 @@ export function useTerminal(
       writeSub.dispose()
       selectionSub.dispose()
       writeParsedSub.dispose()
+      stampResizeSub.dispose()
       offData()
       offError()
       offExit()
