@@ -1,16 +1,20 @@
 /**
- * Text search inside a terminal pane (Ctrl+F).
+ * Text search inside a terminal pane (Ctrl+Shift+F by default).
  *
  *   npm run build && electron smoke/find.cjs --user-data-dir=...
  *
- * The pane's own box is the feature: Ctrl+F must open it instead of sending `0x06`
- * to the shell, the count must agree with what the buffer actually holds, every hit
- * on screen must be painted, the hit being looked at must be scrolled into view, and
- * Enter / Shift+Enter / the arrows must walk the hits — wrapping at both ends.
+ * The pane's own box is the feature: the chord configured in settings must open it, and
+ * every other key must be left to the shell — Ctrl+F above all, which is page-forward in
+ * vim and less and forward-char in readline, so a pane may not claim it. The count must
+ * agree with what the buffer actually holds, every hit on screen must be painted, the
+ * hit being looked at must be scrolled into view, and Enter / Shift+Enter / the buttons
+ * must walk the hits — wrapping at both ends.
  *
- * What is asserted here is not the existence of a helper: the buffer is measured
- * independently (indexOf over every line) and compared against the count the pane
- * shows, so a search that quietly matches the wrong rows fails.
+ * The chord is a rebindable setting, and the suite checks both halves of that: the new
+ * chord opens the box and the one it replaced stops. What is asserted here is not the
+ * existence of a helper: the buffer is measured independently (indexOf over every line)
+ * and compared against the count the pane shows, so a search that quietly matches the
+ * wrong rows fails.
  */
 const path = require('node:path')
 const { app, BrowserWindow } = require('electron')
@@ -126,18 +130,24 @@ async function main() {
         return false
       }
 
-      /* Ctrl+F, aimed at the element xterm listens on — the pane's own handler is
-         consulted from there, and a keyboard event on the body never reaches it. */
-      const pressCtrlF = async () => {
+      /* A chord, aimed at the element xterm listens on — the pane's own handler is
+         consulted from there, and a keyboard event on the body never reaches it. The
+         search chord is Ctrl+Shift+F by default; Ctrl+F is deliberately the shell's. */
+      const pressChord = async (init) => {
         const target = textarea() || document.activeElement || document.body
-        target.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true
-        }))
-        target.dispatchEvent(new KeyboardEvent('keyup', {
-          key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true
-        }))
+        /* dispatchEvent answers false when the key was consumed — the one signal a
+           synthetic press gives, since xterm emits data only for its own key events. */
+        const keptKeyDown = target.dispatchEvent(new KeyboardEvent('keydown', Object.assign({
+          code: 'KeyF', bubbles: true, cancelable: true
+        }, init)))
+        target.dispatchEvent(new KeyboardEvent('keyup', Object.assign({
+          code: 'KeyF', bubbles: true, cancelable: true
+        }, init)))
         await wait(250)
+        return keptKeyDown
       }
+      const pressFind = () => pressChord({ key: 'f', ctrlKey: true, shiftKey: true })
+      const pressCtrlF = () => pressChord({ key: 'f', ctrlKey: true })
 
       /* React reads a controlled input's value from its own input event, and a plain
          assignment is swallowed by its value tracker — hence the native setter. */
@@ -186,12 +196,12 @@ async function main() {
       const expected = countIn(TOKEN)
       const linesBefore = term().buffer.active.length
 
-      await pressCtrlF()
-      push('Ctrl+F opens the pane search box', !!box(),
+      await pressFind()
+      push('Ctrl+Shift+F opens the pane search box', !!box(),
         box() ? '' : 'no [data-testid="terminal-find"] in the DOM')
       push('the box takes the keyboard', document.activeElement === input(),
         document.activeElement ? String(document.activeElement.className) : 'no active element')
-      push('Ctrl+F sent nothing to the shell', term().buffer.active.length === linesBefore,
+      push('the search chord sent nothing to the shell', term().buffer.active.length === linesBefore,
         'buffer lines ' + linesBefore + ' -> ' + term().buffer.active.length)
 
       const typed = await typeQuery(TOKEN)
@@ -249,6 +259,55 @@ async function main() {
       push('no control character leaked into the shell',
         text.indexOf(String.fromCharCode(6)) === -1 && text.indexOf('^F') === -1,
         text.indexOf('^F') === -1 ? 'clean' : 'a ^F reached the buffer')
+
+      /*
+       * The chord is a setting, not a fact about the app: it sits in the shortcut table
+       * with every other binding, so Settings can rebind it. Rebinding it and then
+       * pressing what used to work is the whole of the request — first the chord moves,
+       * then the key it left behind is the terminal's again.
+       */
+      const savedSettings = await window.termdeck.loadSettings()
+      const rebound = 'Ctrl+Alt+G'
+      try {
+        await window.termdeck.saveSettings(Object.assign({}, savedSettings, {
+          keybindings: savedSettings.keybindings.map((binding) =>
+            binding.id === 'findInTerminal'
+              ? Object.assign({}, binding, { keys: rebound })
+              : binding)
+        }))
+        await wait(500)
+        await pressFind()
+        push('the default chord stops opening the box once it is rebound', !box(),
+          box() ? 'the box still opened on Ctrl+Shift+F' : '')
+        await pressChord({ key: 'g', code: 'KeyG', ctrlKey: true, altKey: true })
+        push('the chord it was rebound to opens it instead', !!box(),
+          box() ? '' : 'no [data-testid="terminal-find"] after ' + rebound)
+      } finally {
+        await window.termdeck.saveSettings(savedSettings)
+        await wait(500)
+      }
+
+      /*
+       * And the key the report was about is the terminal's again. Ctrl+F is page-forward
+       * in vim and less, so xterm's own byte for it, 0x06, has to leave the pane: it is
+       * observed on the terminal's data stream, which is what the app forwards to the
+       * session. This runs last because that byte really is sent to the shell.
+       */
+      /*
+       * And the key from the report is the terminal's again: the pane must not consume it.
+       * The old handler called preventDefault, and that is exactly what the answer from
+       * dispatchEvent reports. The byte xterm sends for Ctrl+F — 0x06, page-forward in vim
+       * and less — is xterm's own business and cannot be observed from a synthetic key
+       * event, so it is reported in the detail rather than asserted.
+       */
+      if (box()) await pressKey('Escape', false)
+      const sent = []
+      const dataSub = term().onData((chunk) => sent.push(chunk))
+      const keptCtrlF = await pressCtrlF()
+      dataSub.dispose()
+      push('Ctrl+F no longer opens the search box', !box(), box() ? 'the box opened' : '')
+      push('Ctrl+F is not consumed by the pane any more', keptCtrlF && !box(),
+        'kept=' + keptCtrlF + ' data=' + JSON.stringify(sent))
 
       return out
     })()

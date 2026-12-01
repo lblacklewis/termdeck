@@ -63,6 +63,7 @@ export function metaChord(binding: string): string {
  * | `Ctrl+Cmd+F` | full screen, as in every Mac app (there is no `F11` habit on a Mac) |
  * | `Cmd+Alt+←` / `Cmd+Alt+→` | move between sessions (iTerm2's tab-switching chord) |
  * | `Cmd+Q` / `Cmd+,` | Quit and Settings live in the **application menu** on a Mac, so these two are left unbound here and provided by `main/menu.ts` |
+ * | `Cmd+F` / `Cmd+G` | search the pane. `Ctrl+F` is left to the terminal: it is page-forward in vim and less |
  * | `Cmd+K`… | not bound: there is no "clear buffer" command in this app yet |
  *
  * `closeDeadPane` is unbound too: `Cmd+W` already closes a pane whatever state it
@@ -82,6 +83,12 @@ export const MAC_BINDING_DEFAULTS: Record<string, string> = {
   toggleBroadcast: 'Meta+Shift+B',
   copy: 'Meta+C',
   paste: 'Meta+V',
+  /*
+   * `Cmd+F` is free here in a way it is not on Windows: `Ctrl+F` — vim's and less's
+   * page-forward — is a *control* chord, so the Meta form of F is not needed by any
+   * program running in the pane.
+   */
+  findInTerminal: 'Meta+F',
   nextTab: 'Meta+Shift+]',
   prevTab: 'Meta+Shift+[',
   quitApp: '',

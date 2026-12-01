@@ -27,6 +27,7 @@ import { registerSink, routeInput, unregisterSink } from './broadcast'
 import { attachSuggestions } from './commandSuggest'
 import { attachHighlighter } from './highlight'
 import { attachFinder, type FindStatus, type TerminalFinder } from './terminalFind'
+import { matchesBinding } from './useShortcuts'
 
 export interface TerminalHandle {
   /** Re-measure the terminal against its container and notify the backend. */
@@ -52,6 +53,13 @@ interface UseTerminalOptions {
   theme: Theme
   onExit?: (info: SessionExitInfo) => void
   /** Ctrl+F inside the pane. The pane owns the box, so it decides what to show. */
+  /**
+   * The chord that opens this pane's search box, as configured in settings.
+   *
+   * Empty means unbound. The pane claims this chord and this chord only — see the key
+   * handler below for why the old unconditional `Ctrl+F` had to go.
+   */
+  findKeys?: string
   onFindRequest?: () => void
   /** Which hit of how many, for the box's counter. */
   onFindStatus?: (status: FindStatus) => void
@@ -167,18 +175,21 @@ export function useTerminal(
      */
     term.attachCustomKeyEventHandler((event: KeyboardEvent) => {
       /*
-       * Ctrl+F (Cmd+F) opens the pane's search box instead of reaching the shell.
+       * The pane's search box, on the chord the user configured — and on nothing else.
        *
-       * Left to xterm it would send `0x06` — the shell reads that as a keystroke, so
-       * the pane would quietly gain a control character every time the user asked to
-       * search. Returning false keeps it out of the data stream, and the pane is told
-       * about it directly rather than through the app's window listener, which xterm's
-       * own `stopPropagation` would have hidden.
+       * `Ctrl+F` used to be claimed unconditionally here, which meant a full-screen
+       * program never received it: page-forward in `vim` and `less`, forward-char in
+       * every readline line editor. Nobody could give it back, because the claim was
+       * hard-coded. Now only the configured chord is claimed; anything else falls
+       * through to xterm, which sends `0x06` for `Ctrl+F` — exactly what those programs
+       * are waiting for.
+       *
+       * Returning false keeps the *claimed* chord out of the data stream and tells the
+       * pane directly, rather than through the app's window listener, which xterm's own
+       * `stopPropagation` would have hidden.
        */
-      const findChord =
-        (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
-        event.key.toLowerCase() === 'f'
-      if (findChord) {
+      const findKeys = optionsRef.current.findKeys ?? ''
+      if (findKeys && matchesBinding(event, findKeys)) {
         event.preventDefault()
         optionsRef.current.onFindRequest?.()
         return false

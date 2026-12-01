@@ -248,6 +248,14 @@ export function TerminalPanel({
   const [findStatus, setFindStatus] = useState<FindStatus>({ index: 0, total: 0, visible: 0 })
   const findInputRef = useRef<HTMLInputElement>(null)
 
+  /*
+   * Which chord opens the search box is the user's choice, resolved here because the
+   * hook that watches the keys is not a settings consumer. An unbound entry means the
+   * pane claims no chord at all and every key reaches the shell.
+   */
+  const findKeys =
+    settings.keybindings.find((binding) => binding.id === 'findInTerminal')?.keys ?? ''
+
   const { handle: innerRef, container } = useTerminal(containerRef, session?.id ?? 'disconnected', {
     terminal,
     clipboard,
@@ -259,6 +267,7 @@ export function TerminalPanel({
       // what a second Ctrl+F is normally asking for.
       window.setTimeout(() => findInputRef.current?.select(), 0)
     },
+    findKeys,
     onFindStatus: setFindStatus
   })
 

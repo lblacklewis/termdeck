@@ -593,6 +593,7 @@ export const zh: Catalog = {
   'keybinding.toggleBroadcast': '广播输入到所有窗格',
   'keybinding.copy': '复制选中内容',
   'keybinding.paste': '粘贴',
+  'keybinding.findInTerminal': '在终端中搜索',
   'keybinding.nextTab': '下一个标签页',
   'keybinding.prevTab': '上一个标签页',
   'keybinding.quitApp': '退出 TermDeck',

@@ -1239,6 +1239,17 @@ export const DEFAULT_KEYBINDINGS: Keybinding[] = [
   },
   { id: 'copy', label: 'Copy selection', keys: 'Ctrl+Shift+C', builtin: true },
   { id: 'paste', label: 'Paste', keys: 'Ctrl+Shift+V', builtin: true },
+  /*
+   * Search the pane's scrollback.
+   *
+   * Deliberately not `Ctrl+F`: that is page-forward in `less` and `vim` and
+   * forward-char in every readline line editor — a key a terminal has to be able to
+   * pass on. It used to be claimed by the pane's key handler whichever pane had
+   * focus, so a full-screen program never saw it. The pane now claims this chord and
+   * nothing else, which leaves `Ctrl+F` to the shell. macOS ships `Cmd+F` instead
+   * (see `MAC_BINDING_DEFAULTS`), because a terminal there never needs that chord.
+   */
+  { id: 'findInTerminal', label: 'Find in terminal', keys: 'Ctrl+Shift+F', builtin: true },
   { id: 'nextTab', label: 'Next tab', keys: 'Ctrl+Tab', builtin: true },
   { id: 'prevTab', label: 'Previous tab', keys: 'Ctrl+Shift+Tab', builtin: true },
   /*
