@@ -1151,6 +1151,7 @@ binding, chosen against iTerm2 and Terminal.app.
 | Close a pane whose session ended | `Ctrl`+`D` | not needed — `Cmd`+`W` closes any pane |
 | Reconnect an ended session | `Ctrl`+`R` | `Cmd`+`R` |
 | **Copy / paste** | `Ctrl`+`Shift`+`C` / `V` | `Cmd`+`C` / `V` |
+| **Search the pane** | `Ctrl`+`Shift`+`F` | `Cmd`+`F` |
 | Next / previous tab | `Ctrl`+`Tab` / `Ctrl`+`Shift`+`Tab` | `Cmd`+`Shift`+`]` / `[` |
 | Next / previous session | `Alt`+`]` / `[` | `Cmd`+`Alt`+`→` / `←` |
 | Jump to session N | `Alt`+digit | `Cmd`+digit |
