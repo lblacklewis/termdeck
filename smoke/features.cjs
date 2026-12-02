@@ -948,6 +948,34 @@ async function main() {
       push('a double-click on the name after a dollar picks just the name',
         dollarSel === 'PATH', JSON.stringify(dollarSel))
 
+      // --- the slash -------------------------------------------------------
+      /*
+       * The slash joined the list on 2026-12-02 ("分隔符里 / 加一个这个"). It is the one
+       * character here that is not about the edge of a token but about a path: a
+       * double-click anywhere inside /usr/local/bin used to drag the whole path onto the
+       * clipboard, when what is wanted is the one directory under the cursor. The dot is
+       * still not a separator, so note.txt survives a split at the slash in front of it.
+       */
+      term.reset()
+      term.write('/usr/local/bin' + String.fromCharCode(13) + String.fromCharCode(10))
+      await new Promise((r) => setTimeout(r, 500))
+
+      press(7, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const pathSel = term.getSelection()
+      push('a double-click inside a path picks one segment, not the whole path',
+        pathSel === 'local', JSON.stringify(pathSel))
+
+      term.reset()
+      term.write('echo /tmp/note.txt' + String.fromCharCode(13) + String.fromCharCode(10))
+      await new Promise((r) => setTimeout(r, 500))
+
+      press(11, 0, 2)
+      await new Promise((r) => setTimeout(r, 400))
+      const fileSel = term.getSelection()
+      push('the dot in a file name still belongs to it, so the slash is the only new split',
+        fileSel === 'note.txt', JSON.stringify(fileSel))
+
       // --- paste on right click -------------------------------------------
       // A single-line payload, because multi-line text deliberately raises the
       // confirmation guard (covered separately below).

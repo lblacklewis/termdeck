@@ -63,8 +63,14 @@ export function xtermCursorStyle(
  * common case. They are separators now; `smoke:features` pins the halves of
  * `KEY=value`, the dashes staying attached to the name on the left of one, and `$PATH`
  * giving up `PATH`.
+ *
+ * The `/` joined on 2026-12-02 ("分隔符里 / 加一个这个"). It is the one character here
+ * that is not about the edge of a token but about a path: a double-click anywhere inside
+ * `/usr/local/bin` used to drag the whole path onto the clipboard, when what is wanted is
+ * the one directory under the cursor. The dot is still not a separator, so `note.txt`
+ * survives the split at the slash in front of it; `smoke:features` pins both halves.
  */
-const WORD_SEPARATOR = ' ()[]{}\',"`:,;=$'
+const WORD_SEPARATOR = ' ()[]{}\',"`:,;=$/'
 
 /** Terminal options derived from user settings. */
 export function buildTerminalOptions(settings: TerminalSettings): ITerminalOptions {
