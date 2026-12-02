@@ -229,7 +229,15 @@ function secondOf(at: number): number {
  *   and they are told apart by what the buffer looks like afterwards. A re-wrap keeps the
  *   bottom of the buffer where it was, so the times are re-anchored there: the newest
  *   lines keep the times they had, which is where the eye is, and the drift that comes
- *   from following a reflow as if it were a scroll is gone. A reset leaves nothing behind
+ *   from following a reflow as if it were a scroll is gone. Rows the re-wrap produced — the
+ *   tail of a wrapped line, and any row the shift left without a time — inherit the newest
+ *   time above them instead of being stamped with the moment of the resize, because they are
+ *   those same old lines rearranged rather than new output. What no index arithmetic can
+ *   recover without a reflow map, which xterm does not publish, is the exact row a shifted
+ *   time belongs to: a resize can still leave a time on a nearby row. The labels are
+ *   per-second and blank inside a repeated second, so a neighbour's second is usually the
+ *   same one — but it is an approximation, and this is where it is written down.
+ *   A reset leaves nothing behind
  *   but blank rows, so the times are dropped outright. Either way a line is never shown
  *   against a time that was measured for different text, which is what made the column
  *   look like it was jumping between wrong times.
@@ -312,7 +320,12 @@ export class LineTimestamps {
     if (this.cleared()) this.reset()
 
     const scrolled = buffer.baseY - this.seenBaseY
-    if (this.rewrapped || scrolled < 0 || buffer.length < this.times.length) {
+    /*
+     * Read before the branches below clear it: the stamping has to know that these rows
+     * came out of a re-wrap rather than arriving as new output.
+     */
+    const rewrapped = this.rewrapped
+    if (rewrapped || scrolled < 0 || buffer.length < this.times.length) {
       /*
        * Not a scroll: the buffer was re-wrapped (flagged by `rewrap`), or lines were
        * dropped from the top by an erase of the scrollback (`\x1b[3J`, which lowers the
@@ -337,8 +350,25 @@ export class LineTimestamps {
     for (let i = 0; i < buffer.length; i++) {
       if (this.times[i] !== null) continue
       const line = buffer.getLine(i)
-      if (line && line.translateToString(true).length > 0) this.times[i] = now
+      if (!line || line.translateToString(true).length === 0) continue
+      /*
+       * After a re-wrap these rows are the *same* lines rearranged, not new output: a row
+       * that grew out of a wrapped line arrived with its parent, and the newest time above
+       * it is the parent's. Stamping `now` here is what made the newest lines show the
+       * moment of the resize — and a resize that landed in the same second as the write
+       * hid it, which is why `smoke:features2` now waits for a second boundary first.
+       */
+      this.times[i] = (rewrapped ? this.nearestAbove(i) : null) ?? now
     }
+  }
+
+  /** The newest time above a line: a re-wrap's rows inherit from the row above them. */
+  private nearestAbove(line: number): number | null {
+    for (let i = line - 1; i >= 0; i--) {
+      const t = this.times[i]
+      if (t !== null && t !== undefined) return t
+    }
+    return null
   }
 
   /**

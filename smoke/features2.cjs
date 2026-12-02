@@ -365,11 +365,11 @@ async function main() {
          * the newest line keeps the time it had, and the column fills in from there. The
          * resize is made narrower on purpose, which is the direction that grows the buffer.
          */
-        const lastLineAt = () => {
+        const rowOf = (text) => {
           const buf = stampTerm.buffer.active
           for (let i = buf.length - 1; i >= 0; i--) {
             const line = buf.getLine(i)
-            if (line && line.translateToString(true).length > 0) return i
+            if (line && line.translateToString(true).indexOf(text) !== -1) return i
           }
           return -1
         }
@@ -392,8 +392,24 @@ async function main() {
         await wait(1300)
         stampTerm.write('REFLOW_MARKER\\r\\n')
         await wait(400)
-        const beforeIdx = lastLineAt()
+        /*
+         * The marker is found by its text, not by "the last non-empty row": the re-wrap moves
+         * it down and its row number is part of what changes. The oldest time in the column is
+         * read too, to catch a re-wrap that re-dates everything.
+         */
+        const beforeIdx = rowOf('REFLOW_MARKER')
         const beforeLast = beforeIdx >= 0 ? stamps.at(beforeIdx) : null
+        /*
+         * Wait for the clock to be just past a second boundary before resizing, so a stamp of
+         * the current time for the marker necessarily lands in the *next* second. Without this
+         * the check only fails when the resize happens to cross a second — which is how a
+         * re-wrap that re-dated the newest line stayed green through three full gates, and
+         * then went red in the release run that caught it.
+         */
+        for (let i = 0; i < 80; i++) {
+          if (Date.now() % 1000 < 120) break
+          await wait(25)
+        }
         stampTerm.resize(Math.max(20, stampTerm.cols - 40), stampTerm.rows)
         const midShape = shape()
         // Precondition, not a result: without a re-wrap there is nothing to test here.
@@ -404,9 +420,9 @@ async function main() {
          * next frame, which puts the width back and hides what this is about — the re-wrap
          * itself is what moves text between rows.
          */
-        const afterIdx = lastLineAt()
+        const afterIdx = rowOf('REFLOW_MARKER')
         const afterLast = afterIdx >= 0 ? stamps.at(afterIdx) : null
-        push('the newest line keeps its timestamp across a resize',
+        push('the marker line keeps its timestamp across a resize',
           !!beforeLast && afterLast === beforeLast,
           'before=' + beforeLast + '@' + beforeIdx + ' after=' + afterLast + '@' + afterIdx +
             ' shape=' + beforeShape + ' -> ' + midShape)
