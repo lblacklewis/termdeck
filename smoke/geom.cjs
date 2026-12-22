@@ -152,9 +152,37 @@ async function main() {
       push('the terminal does not extend under the snippet bar',
         !bar || (sb && bb && sb.bottom <= bb.top + 1),
         JSON.stringify({ screenBottom: sb ? sb.bottom : null, barTop: bb ? bb.top : null }))
+      /*
+       * "Fills the pane" is measured on the terminal's viewport, not on the
+       * .xterm-screen rows box: the screen holds an integer number of rows, so its
+       * bottom sits up to one row above the content edge by design. Measuring the
+       * screen here used to pass only because the row count overflowed that edge —
+       * which is the bug the assertion below now pins down.
+       */
+      const vpEl = document.querySelector('.xterm-viewport')
       push('the pane fills the space left for it',
-        !!main && !!sb && Math.abs(sb.bottom - box(main).bottom) < 12,
-        JSON.stringify({ screenBottom: sb ? sb.bottom : null, mainBottom: box(main).bottom }))
+        !!main && !!vpEl && Math.abs(box(vpEl).bottom - box(main).bottom) < 12,
+        JSON.stringify({ viewportBottom: vpEl ? box(vpEl).bottom : null, mainBottom: box(main).bottom }))
+
+      /*
+       * No rendered row may spill past the host's content box.
+       *
+       * FitAddon computes the row count from the host's computed height — which,
+       * under the app's global border-box, includes the host's own padding (8px top
+       * + 4px bottom) even though the addon only subtracts the .xterm child's
+       * padding. That was one row too many, and the last line ended up under the
+       * pane's bottom border until a keystroke scrolled it back. box-sizing:
+       * content-box on the host is what keeps this assertion true.
+       */
+      const hostEl = host()
+      const rowsEls = document.querySelectorAll('.xterm-rows > div')
+      const lastRowBox = rowsEls.length ? box(rowsEls[rowsEls.length - 1]) : null
+      const contentBottom = hostEl
+        ? box(hostEl).bottom - Math.round(parseFloat(getComputedStyle(hostEl).paddingBottom))
+        : null
+      push('the last row stays inside the terminal box (not clipped by the pane edge)',
+        !!lastRowBox && !!contentBottom && lastRowBox.bottom <= contentBottom + 1,
+        JSON.stringify({ lastRowBottom: lastRowBox ? lastRowBox.bottom : null, contentBottom: contentBottom }))
 
       // Hiding the bar must let the terminal grow.
       const rowsBefore = t.rows

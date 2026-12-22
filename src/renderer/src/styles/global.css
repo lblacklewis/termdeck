@@ -924,6 +924,28 @@ kbd {
   min-height: 0;
   padding: 4px 0 2px 6px;
   overflow: hidden;
+
+  /*
+   * `box-sizing: content-box` is load-bearing, not cosmetic.
+   *
+   * This element is what xterm fills, so `FitAddon.proposeDimensions()` reads
+   * `getComputedStyle(this).height/width` to decide how many rows and columns fit.
+   * Under the app's global `border-box` that computed value is the *border box*,
+   * i.e. it includes this element's own padding — while the addon only subtracts
+   * the padding of the `.xterm` child. The vertical padding here (8px top + 4px
+   * bottom) was therefore counted as usable terminal space: on a 751px pane the
+   * addon computed 39 rows (39 x 19.05px = 743px) for a 739px content box, and the
+   * bottom of the last row landed 3.9px past it — under the pane's bottom edge,
+   * until a keystroke scrolled it into view. Reported from a Mac as "the last line
+   * is always covered a little".
+   *
+   * With `content-box` the same element reports its content box (739px), so the
+   * addon asks the terminal for 38 rows and everything stays inside. Nothing else
+   * moves: `box-sizing` does not change an element's own border box, so the padding,
+   * the clip region (`overflow: hidden` clips to the padding box) and every
+   * `getBoundingClientRect()` are exactly as they were.
+   */
+  box-sizing: content-box;
 }
 
 /*
