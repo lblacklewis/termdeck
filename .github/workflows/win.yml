@@ -199,8 +199,19 @@ jobs:
           $tag = "v$version"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            Write-Output "no release page for $tag yet - skipping"
-            exit 0
+            # `gh release view` cannot see a page that is still a **draft** — which is
+            # how v2.8.0 ended with no mac assets and this step printing "no release
+            # page yet" while the page sat right there. The list endpoint does include
+            # drafts, so use it as the existence check; the upload stays
+            # `gh release upload`, which handles binary assets and drafts alike.
+            $jq = '.[] | select(.tag_name == "' + $tag + '") | .id'
+            $found = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq $jq) |
+              Select-Object -First 1
+            if (-not $found) {
+              Write-Output "no release page for $tag yet - skipping"
+              exit 0
+            }
+            Write-Output "$tag exists as a draft (release id $found)"
           }
           $assets = @(
             "release/TermDeck-Setup-$version.exe",
