@@ -36,6 +36,17 @@ async function main() {
   mod.registerIpc()
   mod.storeAccess().layout.clear()
 
+  /*
+   * The search chord is per platform: Windows/Linux bind Ctrl+Shift+F, macOS binds
+   * Cmd+F (see DEFAULT_KEYBINDINGS in shared/types.ts and MAC_BINDING_DEFAULTS in
+   * shared/platform.ts). Hardcoding the Windows chord made this suite fail at its
+   * very first step on a Mac — the box never opened — and the next 24 assertions
+   * fell over with it. Derive it instead, and keep the Windows wording identical.
+   */
+  const findChord = (mod.defaultBindings(process.platform).find((b) => b.id === 'findInTerminal') || {}).keys
+  if (!findChord) throw new Error('no findInTerminal binding on ' + process.platform)
+  const findLabel = mod.displayChord(findChord, process.platform)
+
   const win = new BrowserWindow({
     width: 1500,
     height: 950,
@@ -131,8 +142,9 @@ async function main() {
       }
 
       /* A chord, aimed at the element xterm listens on — the pane's own handler is
-         consulted from there, and a keyboard event on the body never reaches it. The
-         search chord is Ctrl+Shift+F by default; Ctrl+F is deliberately the shell's. */
+         consulted from there, and a keyboard event on the body never reaches it.
+         The chord is this platform's own search binding (Windows Ctrl+Shift+F,
+         macOS Cmd+F); Ctrl+F is deliberately the shell's, on both. */
       const pressChord = async (init) => {
         const target = textarea() || document.activeElement || document.body
         /* dispatchEvent answers false when the key was consumed — the one signal a
@@ -146,7 +158,20 @@ async function main() {
         await wait(250)
         return keptKeyDown
       }
-      const pressFind = () => pressChord({ key: 'f', ctrlKey: true, shiftKey: true })
+      /* The platform's search chord, as an event init. */
+      const FIND_LABEL = ${JSON.stringify(findLabel)}
+      const findInit = (() => {
+        const parts = ${JSON.stringify(findChord)}.split('+')
+        const key = parts[parts.length - 1]
+        const mods = parts.slice(0, -1).map((p) => p.trim().toLowerCase())
+        const init = { key: key, code: 'Key' + key.toUpperCase(), bubbles: true, cancelable: true }
+        if (mods.indexOf('ctrl') >= 0) init.ctrlKey = true
+        if (mods.indexOf('shift') >= 0) init.shiftKey = true
+        if (mods.indexOf('alt') >= 0) init.altKey = true
+        if (mods.indexOf('meta') >= 0) init.metaKey = true
+        return init
+      })()
+      const pressFind = () => pressChord(findInit)
       const pressCtrlF = () => pressChord({ key: 'f', ctrlKey: true })
 
       /* React reads a controlled input's value from its own input event, and a plain
@@ -197,7 +222,7 @@ async function main() {
       const linesBefore = term().buffer.active.length
 
       await pressFind()
-      push('Ctrl+Shift+F opens the pane search box', !!box(),
+      push(FIND_LABEL + ' opens the pane search box', !!box(),
         box() ? '' : 'no [data-testid="terminal-find"] in the DOM')
       push('the box takes the keyboard', document.activeElement === input(),
         document.activeElement ? String(document.activeElement.className) : 'no active element')
@@ -278,7 +303,7 @@ async function main() {
         await wait(500)
         await pressFind()
         push('the default chord stops opening the box once it is rebound', !box(),
-          box() ? 'the box still opened on Ctrl+Shift+F' : '')
+          box() ? 'the box still opened on ' + FIND_LABEL : '')
         await pressChord({ key: 'g', code: 'KeyG', ctrlKey: true, altKey: true })
         push('the chord it was rebound to opens it instead', !!box(),
           box() ? '' : 'no [data-testid="terminal-find"] after ' + rebound)
